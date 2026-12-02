@@ -38,8 +38,7 @@ Use `--gpu cpu` on a CPU-only machine. Add `--epochs 1` to check the installatio
 
 ## Metrics
 
-Each epoch prints training loss, training accuracy, test accuracy and test macro-F1.  This follows the original local experiment's test-peak reporting protocol. Results can vary with the hardware and PyTorch build.
-
+Each epoch prints training loss, training accuracy, test accuracy and test macro-F1. 
 The following single-seed results were measured on Windows with PyTorch 2.5.1+cu121.
 
 | Dataset | Model | Device | Epoch | Accuracy | Macro-F1 |
