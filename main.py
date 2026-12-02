@@ -8,24 +8,33 @@ from sklearn.metrics import f1_score
 from torch.nn import functional as F
 
 from config import Config
+from experiment_presets import DATASETS, LABELRATES
 from models import SFGCN
 from models_clean import CleanEMFGAMGCN
 from models_clean_depth import CleanEMFGFeatureDepthAMGCN
+from models_clean_depth_viewfloor import FeatureDepthViewFloorCleanEMFGAMGCN
+from models_clean_topology_residual import CleanEMFGFeatureDepthTopologyResidualAMGCN
+from models_clean_viewfloor import FeatureCommonFloorCleanEMFGAMGCN
+from topo_dropedge import dropedge_sparse_adj
 from utils import accuracy, common_loss, load_data, load_graph, loss_dependence
 
 
 ROOT = Path(__file__).resolve().parent
 GRAPH_BANK = ("c2", "c3", "c5", "c7", "c9", "e2", "e3", "e5", "e7", "e9")
+MODELS = {
+    "clean_emfg": CleanEMFGAMGCN,
+    "clean_emfg_feat_depth": CleanEMFGFeatureDepthAMGCN,
+    "clean_emfg_viewfloor": FeatureCommonFloorCleanEMFGAMGCN,
+    "clean_emfg_feat_depth_viewfloor": FeatureDepthViewFloorCleanEMFGAMGCN,
+    "clean_emfg_feat_depth_topo_res": CleanEMFGFeatureDepthTopologyResidualAMGCN,
+}
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Train the AM-GCN reproduction models.")
-    parser.add_argument("-d", "--dataset", choices=("acm", "BlogCatalog"), required=True)
-    parser.add_argument("-l", "--labelrate", type=int, choices=(20,), required=True)
-    parser.add_argument(
-        "--model", choices=("baseline", "clean_emfg", "clean_emfg_feat_depth"),
-        default="baseline",
-    )
+    parser = argparse.ArgumentParser(description="Train an AMMSF-GCN main experiment.")
+    parser.add_argument("-d", "--dataset", type=str.lower, choices=DATASETS, required=True)
+    parser.add_argument("-l", "--labelrate", type=int, choices=LABELRATES, required=True)
+    parser.add_argument("--model", choices=("baseline", *MODELS), default="baseline")
     parser.add_argument("--gpu", default=os.environ.get("AMGCN_GPU"), help="CUDA index or cpu")
     parser.add_argument("--seed", type=int, help="Override the training seed")
     parser.add_argument("--epochs", type=int, help="Override the configured epoch count")
@@ -40,7 +49,20 @@ def parse_args():
     parser.add_argument("--feat-depth-k", type=int, default=3)
     parser.add_argument("--feat-depth-fusion", choices=("node_attention", "mean"), default="node_attention")
     parser.add_argument("--feat-depth-apply-common", type=int, choices=(0, 1), default=0)
+    parser.add_argument(
+        "--view-floor-type", choices=("feature_common", "feature_biased", "custom_q"),
+        default="feature_common",
+    )
+    parser.add_argument("--view-floor-eps", type=float, default=0.0)
+    parser.add_argument("--view-floor-q-feature", type=float)
+    parser.add_argument("--view-floor-q-common", type=float)
+    parser.add_argument("--topology-residual", type=int, choices=(0, 1), default=0)
+    parser.add_argument("--topology-residual-lambda", type=float, default=0.0)
+    parser.add_argument("--topo-dropedge-p", type=float, default=0.0)
     args = parser.parse_args()
+    args.dataset = DATASETS[args.dataset]
+    if not 0.0 <= args.topo_dropedge_p < 1.0:
+        parser.error("--topo-dropedge-p must be in [0, 1)")
     if args.epochs is not None and args.epochs < 1:
         parser.error("--epochs must be positive")
     if args.view_heads < 1 or args.feat_depth_k < 1:
@@ -49,8 +71,12 @@ def parse_args():
     args.graph_names = GRAPH_BANK if graph_spec == "full" else tuple(
         name.strip() for name in graph_spec.split(",")
     )
-    if args.model != "baseline" and any(name not in GRAPH_BANK for name in args.graph_names):
-        parser.error(f"--mf-graphs must be full or a list from {','.join(GRAPH_BANK)}")
+    if args.model != "baseline":
+        graph_dir = ROOT / "data" / args.dataset / "knn"
+        available = {path.stem for path in graph_dir.glob("*.txt")}
+        missing = set(args.graph_names) - available
+        if missing:
+            parser.error(f"feature graphs unavailable for {args.dataset}: {', '.join(sorted(missing))}")
     return args
 
 
@@ -78,14 +104,22 @@ def build_model(args, config, device):
         mf_share_encoder=bool(args.mf_share_encoder), view_heads=args.view_heads,
         view_head_merge=args.view_head_merge,
     )
-    if args.model == "clean_emfg":
-        return CleanEMFGAMGCN(**model_options).to(device), graphs
-    model = CleanEMFGFeatureDepthAMGCN(
-        **model_options,
-        feat_depth_k=args.feat_depth_k, feat_depth_fusion=args.feat_depth_fusion,
-        feat_depth_apply_common=bool(args.feat_depth_apply_common),
-    )
-    return model.to(device), graphs
+    if "feat_depth" in args.model:
+        model_options.update(
+            feat_depth_k=args.feat_depth_k, feat_depth_fusion=args.feat_depth_fusion,
+            feat_depth_apply_common=bool(args.feat_depth_apply_common),
+        )
+    if "viewfloor" in args.model:
+        model_options.update(
+            view_floor_type=args.view_floor_type, view_floor_eps=args.view_floor_eps,
+            view_floor_q_feature=args.view_floor_q_feature, view_floor_q_common=args.view_floor_q_common,
+        )
+    if args.model == "clean_emfg_feat_depth_topo_res":
+        model_options.update(
+            topology_residual=bool(args.topology_residual),
+            topology_residual_lambda=args.topology_residual_lambda,
+        )
+    return MODELS[args.model](**model_options).to(device), graphs
 
 
 def main():
@@ -107,7 +141,8 @@ def main():
     for epoch in range(epochs):
         model.train()
         optimizer.zero_grad()
-        output, _, emb1, com1, com2, emb2, _ = model(features, sadj, fadj)
+        sadj_train = dropedge_sparse_adj(sadj, p=args.topo_dropedge_p)
+        output, _, emb1, com1, com2, emb2, _ = model(features, sadj_train, fadj)
         loss = F.nll_loss(output[train], labels[train])
         if config.beta:
             dependence = (loss_dependence(emb1, com1, config.n) + loss_dependence(emb2, com2, config.n)) / 2

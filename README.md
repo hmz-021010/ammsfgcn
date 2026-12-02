@@ -1,65 +1,73 @@
-# AM-GCN with Multi-Feature Graph Fusion
+# ammsfgcn
 
-This package reproduces selected semi-supervised node classification experiments on ACM and BlogCatalog. It includes the AM-GCN baseline, an embedding-level multi-feature graph model with multi-head view attention, and its dynamic feature-depth variant.
+AMMSF-GCN 的主实验复现代码。提供 ACM、BlogCatalog、Citeseer、Flickr 和 UAI 的数据、固定训练与测试划分、模型源码及训练配置。每个数据集包含每类 20、40、60 个训练标签的设置，共 15 组实验，可从头训练。
 
-## Install
-
-Use a fresh Python environment. The reference runs used Python 3.9.1 and the versions in `requirements.txt`.
+## 下载与安装
 
 ```bash
+git clone https://github.com/hmz-021010/ammsfgcn.git
+cd ammsfgcn
 python -m pip install -r requirements.txt
 ```
 
-For the reference NVIDIA CUDA 12.1 build on Windows or Linux, install PyTorch with the command below before installing the requirements. [PyTorch installation options](https://pytorch.org/get-started/previous-versions/#v251)
+验证环境为 Windows、Python 3.9.1 和 PyTorch 2.5.1。若 Windows 或 Linux 使用 NVIDIA CUDA 12.1，可先安装对应的 PyTorch，再安装其余依赖。[PyTorch 安装文档](https://pytorch.org/get-started/previous-versions/#v251)
 
 ```bash
 python -m pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cu121
+python -m pip install -r requirements.txt
 ```
 
-## Reproduce the experiments
+## 运行主实验
 
-Run these commands from the repository root. Each command trains from scratch with seed 123 and a fixed split of 20 labeled training nodes per class.
+在项目根目录执行。推荐使用 CUDA 跑 Flickr 和 BlogCatalog。CPU 也可运行，将命令中的 `--gpu 0` 改为 `--gpu cpu` 即可。
 
-### ACM
+先用一轮训练检查安装，再执行完整实验。
 
 ```bash
-python main.py -d acm -l 20 --model baseline --seed 123 --gpu cpu
-python main.py -d acm -l 20 --model clean_emfg --mf-graphs full --view-heads 2 --seed 123 --gpu cpu
+python reproduce.py -d acm -l 20 --gpu cpu --epochs 1
+python reproduce.py --gpu 0
 ```
 
-### BlogCatalog
+按数据集选择。省略 `-l` 时，该数据集的三个标签设置都会运行。
 
 ```bash
-python main.py -d BlogCatalog -l 20 --model baseline --seed 123 --gpu 0
-python main.py -d BlogCatalog -l 20 --model clean_emfg_feat_depth --mf-graphs full --view-heads 8 --feat-depth-k 3 --seed 123 --gpu 0
+python reproduce.py -d acm --gpu 0
+python reproduce.py -d blogcatalog --gpu 0
+python reproduce.py -d citeseer --gpu 0
+python reproduce.py -d flickr --gpu 0
+python reproduce.py -d uai --gpu 0
 ```
 
-Use `--gpu cpu` on a CPU-only machine. Add `--epochs 1` to check the installation with one training epoch. Full runs use 20 epochs for ACM and 40 for BlogCatalog, as set in `config/`.
+按标签设置选择，或打印完整的底层训练命令。
 
-## Metrics
+```bash
+python reproduce.py -d flickr -l 40 --gpu 0
+python reproduce.py -d acm blogcatalog -l 20 60 --gpu 0
+python reproduce.py --dry-run
+```
 
-Each epoch prints training loss, training accuracy, test accuracy and test macro-F1. The final line reports the highest test accuracy and the macro-F1 from the same epoch. Epoch numbering starts at zero, and ties use the later epoch. This follows the original local experiment's test-peak reporting protocol. Results can vary with the hardware and PyTorch build.
+`reproduce.py` 从 [experiment_presets.py](experiment_presets.py) 读取每组实验的模型、特征图和超参数，并调用 [main.py](main.py)。完整训练使用 [config/](config/) 的 epoch 数与种子，随包配置默认种子为 123。需要重跑其他种子时可传入 `--seed`。训练结束后，每个实例的日志和汇总 `summary.csv` 会写入 `results/main-*/`，也可用 `--output` 指定一个新目录。
 
-The following single-seed results were measured on Windows with PyTorch 2.5.1+cu121.
+## 数据与实验配置
 
-| Dataset | Model | Device | Epoch | Accuracy | Macro-F1 |
-| --- | --- | --- | ---: | ---: | ---: |
-| ACM | `baseline` | CPU | 11 | 0.9080 | 0.9073 |
-| ACM | `clean_emfg` | CPU | 6 | 0.9150 | 0.9141 |
-| BlogCatalog | `baseline` | RTX 4070 Ti SUPER | 14 | 0.8530 | 0.8458 |
-| BlogCatalog | `clean_emfg_feat_depth` | RTX 4070 Ti SUPER | 23 | 0.8890 | 0.8853 |
+| 数据集 | 节点数 | 类别数 | 每个设置的测试节点数 | 20 / 40 / 60 标签设置的训练轮数 |
+| --- | ---: | ---: | ---: | --- |
+| ACM | 3,025 | 3 | 1,000 | 20 / 20 / 50 |
+| BlogCatalog | 5,196 | 6 | 1,000 | 40 / 40 / 40 |
+| Citeseer | 3,327 | 6 | 1,000 | 55 / 50 / 50 |
+| Flickr | 7,575 | 9 | 1,000 | 70 / 70 / 70 |
+| UAI | 3,067 | 19 | 1,000 | 70 / 100 / 100 |
 
-## Data
+[data/](data/) 中的每个数据集包含拓扑边、节点特征和标签、三个划分，以及实验实际使用的预计算特征图。训练脚本直接读取 `.feature.gz`。特征图的 `c` 和 `e` 分别代表余弦相似度与欧氏距离。
 
-| Dataset | Nodes | Classes | Training nodes | Test nodes |
-| --- | ---: | ---: | ---: | ---: |
-| ACM | 3,025 | 3 | 60 | 1,000 |
-| BlogCatalog | 5,196 | 6 | 120 | 1,000 |
+模型源码在 `models*.py`，图卷积层在 `layers.py`。ACM 使用多特征图融合，BlogCatalog、UAI 和 Flickr 使用动态特征深度配置，Citeseer 20/40 使用视图权重下限配置。Flickr 40 启用了拓扑残差，系数为 0.14。
 
-Each dataset includes a topology edge list, node labels, node features, the fixed `train20.txt` and `test20.txt` splits, and ten precomputed feature graphs. The topology, labels, features and splits match the upstream AM-GCN archives. The feature files are gzip-compressed and read directly by the training script. The baseline uses the cosine `c5` graph. The full graph bank contains `c2,c3,c5,c7,c9,e2,e3,e5,e7,e9`, where `c` denotes cosine similarity and `e` denotes Euclidean distance.
+## 结果口径
 
-## Credits
+日志逐轮记录训练损失、训练准确率、测试准确率与 Macro-F1。汇总取**测试准确率最高的轮次**及该轮的 Macro-F1。轮次从 0 开始，准确率并列时取较晚的一轮。数值为 0–1，硬件和软件版本可能影响结果。
 
-The baseline is adapted from Xiao Wang et al., *AM-GCN: Adaptive Multi-channel Graph Convolutional Networks*, KDD 2020. The original MIT notice accompanies the baseline code. [Paper](https://doi.org/10.1145/3394486.3403177) · [Upstream implementation and datasets](https://github.com/BUPT-GAMMA/AM-GCN) · [Upstream notice](LICENSE-AM-GCN)
+本包按原工程现有的主实验命令启用训练期拓扑 DropEdge。原工程还有使用跨分支同步 DropEdge 的历史结果，其配置与本包中的拓扑 DropEdge 不同。
 
-The ACM benchmark is credited to *Heterogeneous Graph Attention Network*, and BlogCatalog to *Co-Embedding Attributed Networks*, following the AM-GCN data references. [HAN](https://github.com/Jhy1993/HAN) · [CAN](https://github.com/mengzaiqiao/CAN)
+## 来源
+
+AM-GCN 基线及基准数据来源见原论文和上游项目。仓库附有基线的原始 MIT 声明。[AM-GCN, KDD 2020](https://doi.org/10.1145/3394486.3403177) · [上游代码与数据](https://github.com/BUPT-GAMMA/AM-GCN) · [上游许可声明](LICENSE-AM-GCN)
